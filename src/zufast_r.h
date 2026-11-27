@@ -46,13 +46,18 @@ SEXP zufast_test_base64_limits(void);
 SEXP zufast_test_encoded_len(SEXP n, SEXP kind, SEXP flags);
 SEXP zufast_test_parse_uuid(SEXP raw);
 SEXP zufast_test_format_uuid(SEXP raw, SEXP cap, SEXP upper);
-SEXP zufast_test_parse_datetime(SEXP raw, SEXP date_only);
+SEXP zufast_test_parse_datetime(SEXP raw, SEXP date_only, SEXP flags);
 SEXP zufast_test_format_datetime(SEXP fields, SEXP cap);
 SEXP zufast_test_format_date(SEXP days, SEXP cap);
 SEXP zufast_test_civil_from_days(SEXP days);
 SEXP zufast_test_days_from_civil(SEXP y, SEXP m, SEXP d);
 SEXP zufast_test_year_info(SEXP year);
 SEXP zufast_test_calendar_walk(SEXP lo, SEXP hi, SEXP step);
+SEXP zufast_test_expanded_roundtrip(SEXP lo, SEXP hi, SEXP samples);
+SEXP zufast_test_iso_week(SEXP days);
+SEXP zufast_test_days_from_iso_week(SEXP y, SEXP w, SEXP d);
+SEXP zufast_test_iso_weeks_in_year(SEXP y);
+SEXP zufast_test_iso_week_walk(SEXP lo, SEXP hi);
 SEXP zufast_test_parse_num(SEXP raw, SEXP kind, SEXP flags, SEXP base, SEXP decimal_point);
 SEXP zufast_test_parse_vs_strtod(SEXP x);
 SEXP zufast_test_write_i32(SEXP x);
@@ -65,5 +70,19 @@ SEXP zufast_test_decimal_bits(SEXP hex);
 SEXP zufast_test_to_f32(SEXP x);
 SEXP zufast_test_xxh3_vectors(SEXP len, SEXP seed, SEXP kind);
 SEXP zufast_test_xxh3_streaming(SEXP maxlen);
+
+/* zufast_test_wide.c and zufast_test_wide_fallback.c */
+SEXP zufast_test_wide_op(SEXP name, SEXP a, SEXP b);
+SEXP zufast_test_wide_parse(SEXP kind, SEXP x);
+SEXP zufast_test_wide_to_f64(SEXP kind, SEXP a);
+SEXP zufast_test_wide_from_f64(SEXP kind, SEXP x);
+SEXP zufast_test_wide_random(SEXP n);
+SEXP zufast_test_wide_native(void);
+SEXP zufast_test_wide_fallback_op(SEXP name, SEXP a, SEXP b);
+SEXP zufast_test_wide_fallback_parse(SEXP kind, SEXP x);
+SEXP zufast_test_wide_fallback_to_f64(SEXP kind, SEXP a);
+SEXP zufast_test_wide_fallback_from_f64(SEXP kind, SEXP x);
+SEXP zufast_test_wide_fallback_random(SEXP n);
+SEXP zufast_test_wide_fallback_native(void);
 
 #endif

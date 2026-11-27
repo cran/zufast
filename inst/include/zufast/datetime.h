@@ -14,7 +14,13 @@
  * complete: year 0000-9999, month 1-12, day valid for the month in the
  * proleptic Gregorian calendar, hour 0-23, minute 0-59, second 0-60 (RFC
  * 3339's leap second), offset within +-23:59. 24:00:00, comma fractions,
- * week and ordinal dates, expanded years and the basic format are rejected.
+ * week and ordinal dates and the basic format are rejected.
+ *
+ * Expanded years are rejected too, unless the _opt entry points are given
+ * ZUF_DT_EXPANDED_YEAR. Then the date may also be +YYYYYY-MM-DD or
+ * -YYYYYY-MM-DD: a sign and exactly six digits, as in Temporal's DateYear,
+ * with -000000 invalid. The formatters write that form for years outside
+ * 0000-9999, so with the flag every year within +-999999 round-trips.
  *
  * ptr semantics follow std::from_chars: on ZUF_OK, r.ptr is one past the
  * last byte consumed; on ZUF_ERR_INVALID it equals `first`. On
@@ -30,7 +36,9 @@
  * Calendar arithmetic uses the Euclidean affine functions of Neri and
  * Schneider (2022), "Euclidean affine functions and their application to
  * calendar algorithms", with days counted from 1970-01-01. They are exact
- * for every int32_t day count.
+ * for every int32_t day count, and so are the ISO 8601 day of week, week of
+ * year and week-numbering year computed from them. Week dates are computed,
+ * not parsed: "2024-W01-1" is rejected by the parsers.
  *
  * Nothing here uses time.h, the locale, errno, allocation or global state;
  * every function may be called from any thread.
@@ -57,6 +65,7 @@ typedef struct {
 typedef struct { int64_t seconds; uint32_t nanoseconds; } zuf_timestamp;
 
 #define ZUF_DATE_CHARS          10   /* "YYYY-MM-DD", years 0000-9999 */
+#define ZUF_DATE_EXPANDED_CHARS 13   /* "+YYYYYY-MM-DD", ZUF_DT_EXPANDED_YEAR */
 #define ZUF_DATETIME_MAX_CHARS  42   /* any int32_t year: "-2147483648-MM-DDTHH:MM:SS.nnnnnnnnn+HH:MM";
                                          35 for years 0000-9999 */
 #define ZUF_DATE_MAX_CHARS      14   /* any int32_t day count: "+5881580-07-11" */
@@ -85,7 +94,7 @@ ZUF_INLINE uint32_t zuf_days_in_month(int32_t year, uint32_t month)
 /* Days from 1970-01-01 to year-month-day, proleptic Gregorian. month and day
    must be valid for the year, and the result must fit int32_t (years
    -5877641 to 5881580). */
-ZUF_INLINE int32_t zuf_days_from_civil(int32_t year, uint32_t month, uint32_t day)
+ZUF_INLINE uint64_t zuf_int_n_from_civil(int32_t year, uint32_t month, uint32_t day)
 {
     uint64_t j = month <= 2;
     uint64_t y = (uint64_t)((int64_t)year + (int64_t)ZUF_INT_CAL_L) - j;
@@ -93,14 +102,24 @@ ZUF_INLINE int32_t zuf_days_from_civil(int32_t year, uint32_t month, uint32_t da
     uint64_t c = y / 100;
     uint64_t y_star = 1461 * y / 4 - c + c / 4;
     uint64_t m_star = (979 * m - 2919) / 32;
-    uint64_t n = y_star + m_star + (day - 1u);
-    return (int32_t)((int64_t)n - (int64_t)ZUF_INT_CAL_K);
+    return y_star + m_star + (day - 1u);
 }
 
-/* The civil date of a day count from 1970-01-01; exact for every int32_t. */
-ZUF_INLINE void zuf_civil_from_days(int32_t days, int32_t *year, uint32_t *month, uint32_t *day)
+ZUF_INLINE int32_t zuf_days_from_civil(int32_t year, uint32_t month, uint32_t day)
 {
-    uint64_t n = (uint64_t)((int64_t)days + (int64_t)ZUF_INT_CAL_K);
+    return (int32_t)((int64_t)zuf_int_n_from_civil(year, month, day) - (int64_t)ZUF_INT_CAL_K);
+}
+
+/* The shifted day count n = days + ZUF_INT_CAL_K of an int32_t day count:
+   never negative, and with room on either side for a few days more. */
+ZUF_INLINE uint64_t zuf_int_cal_n(int32_t days)
+{
+    return (uint64_t)((int64_t)days + (int64_t)ZUF_INT_CAL_K);
+}
+
+/* The civil date of a shifted day count n (zuf_int_cal_n). */
+ZUF_INLINE void zuf_int_civil_from_n(uint64_t n, int32_t *year, uint32_t *month, uint32_t *day)
+{
     /* century */
     uint64_t n1 = 4 * n + 3;
     uint64_t c = n1 / 146097;
@@ -119,6 +138,64 @@ ZUF_INLINE void zuf_civil_from_days(int32_t days, int32_t *year, uint32_t *month
     *year = (int32_t)((int64_t)y - (int64_t)ZUF_INT_CAL_L + j);
     *month = j ? m - 12 : m;
     *day = d + 1;
+}
+
+/* The civil date of a day count from 1970-01-01; exact for every int32_t. */
+ZUF_INLINE void zuf_civil_from_days(int32_t days, int32_t *year, uint32_t *month, uint32_t *day)
+{
+    zuf_int_civil_from_n(zuf_int_cal_n(days), year, month, day);
+}
+
+/* ---- ISO 8601 weeks ----------------------------------------------------- */
+
+/* Day of week of a shifted day count, 0 = Monday .. 6 = Sunday. ZUF_INT_CAL_K
+   is 1 modulo 7 (146097 = 7 * 20871, 719468 = 7 * 102781 + 1), and day 0,
+   1970-01-01, is a Thursday (3). */
+ZUF_INLINE uint32_t zuf_int_weekday0(uint64_t n)
+{
+    return (uint32_t)((n + 2) % 7);
+}
+
+/* ISO 8601 day of week, 1 = Monday .. 7 = Sunday; exact for every int32_t
+   day count. */
+ZUF_INLINE uint32_t zuf_weekday_from_days(int32_t days)
+{
+    return zuf_int_weekday0(zuf_int_cal_n(days)) + 1u;
+}
+
+/* 52 or 53: the number of weeks in ISO week-numbering year `week_year`. A
+   year has 53 when 1 January is a Thursday, or a Wednesday in a leap year.
+   week_year must lie in -5877641 to 5881580, the years of the int32_t day
+   range. */
+ZUF_INLINE uint32_t zuf_iso_weeks_in_year(int32_t week_year)
+{
+    uint32_t wd0 = zuf_int_weekday0(zuf_int_n_from_civil(week_year, 1, 1));
+    return (wd0 == 3 || (wd0 == 2 && zuf_is_leap_year(week_year))) ? 53u : 52u;
+}
+
+/* The ISO 8601 week-numbering year and week (1 to 52 or 53) of a day count
+   from 1970-01-01; exact for every int32_t. A week belongs to the year that
+   holds its Thursday. */
+ZUF_INLINE void zuf_iso_week_from_days(int32_t days, int32_t *week_year, uint32_t *week)
+{
+    uint64_t n = zuf_int_cal_n(days);
+    uint64_t thursday = n + 3 - zuf_int_weekday0(n);
+    int32_t y;
+    uint32_t m, d;
+    zuf_int_civil_from_n(thursday, &y, &m, &d);
+    *week_year = y;
+    *week = (uint32_t)((thursday - zuf_int_n_from_civil(y, 1, 1)) / 7) + 1u;
+}
+
+/* The day count from 1970-01-01 of (week-numbering year, week, weekday),
+   with week 1 to zuf_iso_weeks_in_year(week_year) and weekday 1 (Monday) to
+   7 (Sunday). As for zuf_days_from_civil(), the inputs must be valid and
+   the result must fit int32_t. */
+ZUF_INLINE int32_t zuf_days_from_iso_week(int32_t week_year, uint32_t week, uint32_t weekday)
+{
+    uint64_t jan4 = zuf_int_n_from_civil(week_year, 1, 4);   /* always in week 1 */
+    uint64_t n = jan4 - zuf_int_weekday0(jan4) + 7u * (uint64_t)(week - 1u) + (weekday - 1u);
+    return (int32_t)((int64_t)n - (int64_t)ZUF_INT_CAL_K);
 }
 
 /* ---- parsing ------------------------------------------------------------ */
@@ -185,14 +262,47 @@ ZUF_INLINE void zuf_int_clear_datetime(zuf_datetime *dt)
     memset(dt, 0, sizeof *dt);
 }
 
-/* YYYY-MM-DD only. */
-ZUF_INLINE zuf_result zuf_parse_date(const char *first, const char *last, zuf_datetime *out)
+/* Flags for zuf_parse_date_opt() and zuf_parse_datetime_opt(). */
+#define ZUF_DT_EXPANDED_YEAR  1u   /* also accept a sign and exactly six year digits */
+
+/* +YYYYYY-MM-DD or -YYYYYY-MM-DD at first, which holds a sign. The eight
+   bytes after the top two year digits are "YYYY-MM-", which the four-digit
+   SWAR decodes. */
+ZUF_INLINE zuf_result zuf_int_parse_date_expanded(const char *first, const char *last, zuf_datetime *out)
+{
+    const unsigned char *p = (const unsigned char *)first, *end = (const unsigned char *)last;
+    uint32_t low4, month;
+    int top2, day;
+    int32_t year;
+    if (end - p < ZUF_DATE_EXPANDED_CHARS || !zuf_int_swar_year_month(p + 3, &low4, &month) ||
+        (top2 = zuf_int_two_digits(p + 1)) < 0 || (day = zuf_int_two_digits(p + 11)) < 0)
+        return zuf_int_field_error(p + 1, end, "dddddd-dd-dd", first, last);
+    year = (int32_t)((uint32_t)top2 * 10000u + low4);
+    if (*p == '-') {
+        if (year == 0) return zuf_int_result(first, ZUF_ERR_INVALID);   /* -000000 */
+        year = -year;
+    }
+    if (month < 1 || month > 12 || day < 1 || (uint32_t)day > zuf_days_in_month(year, month))
+        return zuf_int_result(first, ZUF_ERR_INVALID);
+    zuf_int_clear_datetime(out);
+    out->year = year;
+    out->month = (uint8_t)month;
+    out->day = (uint8_t)day;
+    return zuf_int_result(first + ZUF_DATE_EXPANDED_CHARS, ZUF_OK);
+}
+
+/* YYYY-MM-DD only, and with ZUF_DT_EXPANDED_YEAR also +YYYYYY-MM-DD and
+   -YYYYYY-MM-DD. Any other flag bit is reserved and ignored. */
+ZUF_INLINE zuf_result zuf_parse_date_opt(const char *first, const char *last, zuf_datetime *out,
+                                         uint32_t flags)
 {
     const unsigned char *p = (const unsigned char *)first, *end = (const unsigned char *)last;
     uint32_t year, month;
     int day;
     if (end - p < 10 || !zuf_int_swar_year_month(p, &year, &month) || (day = zuf_int_two_digits(p + 8)) < 0) {
         if (p == end) return zuf_int_result(first, ZUF_ERR_INVALID);
+        if ((flags & ZUF_DT_EXPANDED_YEAR) && (*p == '+' || *p == '-'))
+            return zuf_int_parse_date_expanded(first, last, out);
         return zuf_int_field_error(p, end, "dddd-dd-dd", first, last);
     }
     if (month < 1 || month > 12 || day < 1 || (uint32_t)day > zuf_days_in_month((int32_t)year, month))
@@ -204,14 +314,21 @@ ZUF_INLINE zuf_result zuf_parse_date(const char *first, const char *last, zuf_da
     return zuf_int_result(first + 10, ZUF_OK);
 }
 
-/* Every form in the header comment. */
-ZUF_INLINE zuf_result zuf_parse_datetime(const char *first, const char *last, zuf_datetime *out)
+/* YYYY-MM-DD only. */
+ZUF_INLINE zuf_result zuf_parse_date(const char *first, const char *last, zuf_datetime *out)
+{
+    return zuf_parse_date_opt(first, last, out, 0u);
+}
+
+/* Every form in the header comment; flags as for zuf_parse_date_opt(). */
+ZUF_INLINE zuf_result zuf_parse_datetime_opt(const char *first, const char *last, zuf_datetime *out,
+                                             uint32_t flags)
 {
     const unsigned char *p, *end = (const unsigned char *)last;
     zuf_datetime dt;
     int hour, minute, second = 0;
     uint32_t nano = 0;
-    zuf_result r = zuf_parse_date(first, last, &dt);
+    zuf_result r = zuf_parse_date_opt(first, last, &dt, flags);
     if (r.status) return r;
     p = (const unsigned char *)r.ptr;
 
@@ -288,6 +405,12 @@ ZUF_INLINE zuf_result zuf_parse_datetime(const char *first, const char *last, zu
     return zuf_int_result((const char *)p, ZUF_OK);
 }
 
+/* Every form in the header comment, without expanded years. */
+ZUF_INLINE zuf_result zuf_parse_datetime(const char *first, const char *last, zuf_datetime *out)
+{
+    return zuf_parse_datetime_opt(first, last, out, 0u);
+}
+
 /* ---- conversion --------------------------------------------------------- */
 
 /* The date part as days from 1970-01-01. */
@@ -319,23 +442,12 @@ ZUF_INLINE size_t zuf_int_year_len(int32_t year)
     if (year >= 0 && year <= 9999) return 4;
     v = year < 0 ? 0u - (uint32_t)year : (uint32_t)year;
     do { n++; v /= 10u; } while (v);
-    return 1 + (n < 5 ? 5 : n);
-}
-
-/* Write the n low decimal digits of v to d, two at a time from the end. */
-ZUF_INLINE void zuf_int_write_digits(char *d, uint32_t v, size_t n)
-{
-    while (n >= 2) {
-        n -= 2;
-        zuf_int_write2(d + n, v % 100u);
-        v /= 100u;
-    }
-    if (n) d[0] = (char)('0' + v % 10u);
+    return 1 + (n < 6 ? 6 : n);
 }
 
 /* Write a year in the len == zuf_int_year_len(year) bytes at d: four
    digits for 0-9999, otherwise ISO 8601 expanded form with a sign and at
-   least five digits. */
+   least six digits, as Temporal writes it and ZUF_DT_EXPANDED_YEAR reads it. */
 ZUF_INLINE void zuf_int_format_year(char *d, int32_t year, size_t len)
 {
     if (len == 4) {
